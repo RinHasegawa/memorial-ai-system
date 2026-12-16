@@ -1,46 +1,63 @@
-"""Optional local generation via an OpenAI-compatible loopback server."""
-import argparse
-import json
-from http.client import HTTPConnection
+"""Single-turn production dispatch with an isolated synthetic runtime."""
+import hashlib
+from dataclasses import dataclass
+from types import SimpleNamespace
 
-from demo import DATA, compare
+from groq import APIStatusError, GroqError
+from src import llm
+from src.research_response import prepare_persona_turn, prepare_retrieval_turn
 
-SYSTEM = ("仲のいい友達とのチャットです。自然な関西弁で短く一度だけ返してください。"
-          "examplesは文脈と返答の例です。話し方の参考に限り、共有した記憶と扱わないでください。"
-          "styleがあれば従ってください。過去の出来事はmemoryにある内容だけを根拠にし、"
-          "不明なときは推測せずに伝えてください。")
-
-
-def payload(packet, model):
-    ctx = packet["context"].copy()
-    if "examples" in ctx:
-        ctx["examples"] = [hit["pair"] for hit in ctx["examples"]]
-    return {"model": model, "temperature": 0, "max_tokens": 256, "messages": [
-        {"role": "system", "content": SYSTEM},
-        {"role": "user", "content": json.dumps(
-            {"context": ctx, "input": packet["query"]}, ensure_ascii=False)}]}
+MODEL = "openai/gpt-oss-120b"
 
 
-def complete(body):
-    connection = HTTPConnection("127.0.0.1", 8080, timeout=120)
-    try:
-        connection.request("POST", "/v1/chat/completions", json.dumps(body).encode(),
-                           {"Content-Type": "application/json"})
-        response = connection.getresponse()
-        if response.status != 200:
-            raise RuntimeError(f"Local inference returned HTTP {response.status}")
-        return json.load(response)["choices"][0]["message"]["content"]
-    finally:
-        connection.close()
+class GenerationFailure(RuntimeError):
+    """A failed trial must not be scored as a response."""
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=DATA["queries"])
-    parser.add_argument("--model", default="local")
-    parser.add_argument("--recall", action="store_true")
-    parser.add_argument("--run", action="store_true", help="Call a local inference server")
-    args = parser.parse_args()
-    for packet in compare(args.case, args.recall):
-        body = payload(packet, args.model)
-        print(packet["method"], complete(body) if args.run else json.dumps(body, ensure_ascii=False))
+@dataclass
+class GeneratedResponse:
+    text: str
+    source_ids: list[str]
+    reference: dict
+
+
+def sha256(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def production(conn, facts, persona, corpus, dense, api_key):
+    if not api_key or dense.corpus_digest != corpus.digest:
+        raise ValueError("Check the API key and corpus version.")
+    settings = SimpleNamespace(groq_api_key=api_key, groq_model=MODEL, retrieval_top_k=5)
+
+    class ProductionGenerator:
+        def generate(self, method, user_message):
+            if method == "B":
+                turn = prepare_persona_turn(
+                    conn, user_message, facts, persona, settings.groq_api_key, settings.groq_model,
+                )
+                reference = turn.memory_reference
+                if reference.status in ("routing_error", "matching_error", "catalog_error", "invalid_candidate"):
+                    raise GenerationFailure(reference.status)
+                details = {
+                    "memory_status": reference.status,
+                    "memory_id": reference.memory.memory_id if reference.memory else None,
+                }
+            else:
+                turn = prepare_retrieval_turn(
+                    user_message, facts, corpus, settings.retrieval_top_k,
+                    dense_retriever=dense if method == "C" else None,
+                )
+                details = {"retrieval_scores": turn.dense_result.scores} if turn.dense_result else {}
+            details["user_prompt_sha256"] = sha256(turn.prompt)
+            try:
+                text = llm.generate_with_groq(
+                    settings.groq_api_key, settings.groq_model, turn.prompt, max_retries=0,
+                )
+            except APIStatusError as exc:
+                raise GenerationFailure(f"api_http_{exc.status_code}") from None
+            except GroqError as exc:
+                raise GenerationFailure(type(exc).__name__) from None
+            return GeneratedResponse(text, turn.source_ids, details)
+
+    return ProductionGenerator()

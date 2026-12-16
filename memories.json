@@ -1,0 +1,10 @@
+[
+  {
+    "memory_id": "curry",
+    "label": "カレー屋の定休日",
+    "summary": "前に火曜日に行ったらカレー屋が休みだった。",
+    "source_ids": [
+      "sample-002"
+    ]
+  }
+]

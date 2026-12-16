@@ -16,13 +16,15 @@ flowchart LR
 
 ## What is held constant?
 
-The research prototype uses a common final instruction and GPT-OSS 120B via Groq. A and C attach examples with up to five preceding turns and one reply per example. B supplies a prepared persona. The portfolio replaces private instructions and data, uses one preceding turn, and exposes the final request in [generate.py](generate.py). IDs, scores and method names stay outside the model input to avoid cueing the model.
+The [production method](generate.py) calls the shared [turn builders](src/research_response.py). Each method uses the same basic facts, input and final system instruction. Groq serves GPT-OSS 120B with temperature 0.7, a 512-token limit, low reasoning effort and no SDK retries. Decision calls use temperature zero and a strict choice schema. The system and decision texts are synthetic replacements. [Prompt assembly](src/prompting.py) keeps IDs and scores out of the final prompt.
+
+The CLI seeds a temporary SQLite database with five base sessions and two additional synthetic sources. [Corpus construction](src/evaluation_corpus.py) validates ordering, session boundaries and eligibility, maintains a five-turn window, and seals the expanded corpus. Only A and C use this expanded pool. The study UI, participant records, trial logging and speech pipeline are outside this release.
 
 <a id="lexical"></a>
 
 ### A · Inspectable lexical baseline
 
-SQLite keeps both indexes in memory. A searches contexts and replies. C embeds contexts alone. Try each case with `python demo.py CASE --json` and read A's route from left to right.
+SQLite keeps both indexes in memory. A searches contexts and replies. C embeds contexts alone. Run `python demo.py CASE` to inspect references. The [route tests](test_demo.py) check which search stages execute.
 
 | Case | Last stage | Selection rule |
 | --- | --- | --- |
@@ -31,35 +33,23 @@ SQLite keeps both indexes in memory. A searches contexts and replies. C embeds c
 | transit | bigram | After zero FTS hits or an SQLite operational error, count distinct overlapping two-character substrings from whitespace-stripped input in the concatenated context and reply. A single character is its own term. Keep positive scores, breaking ties by descending insertion ID. |
 | lunch | recent | Return up to five examples by descending insertion ID with zero relevance scores. |
 
-Each successful stage stops the search. FTS scores are sign-flipped for display. Scores from different stages are not comparable. The preview suppresses unrelated last-resort replies, but the optional model request still includes those examples for style. Route metadata stays outside the prompt.
+The first nonempty stage wins. No extra examples are added to reach five. Overlap ties preserve descending insertion ID. Last-resort examples still enter the prompt. Their presence does not imply relevance.
 
-### B · Separate style from factual recall
+### B · Prepared persona and optional recall
 
-The research implementation supports a model decision about whether recall is needed, followed by selection among prepared summaries with validated evidence IDs. Adding conversations to the retrieval pool does not populate that catalog. The evaluation definition is still under review.
+The model routes each live input to normal or recall. Normal skips the catalog. Recall filters registered summaries by evidence eligibility, then presents only IDs and labels for selection. A selected record is checked again before its summary enters the prompt. Missing or ambiguous evidence marks the memory unconfirmed. Routing, catalog, matching and invalid-choice errors stop that trial. See [the implementation](src/persona_memories.py).
 
-The demo defaults to one invented style rule. With `--recall`, a literal cue and topic label replace the model decision. The catalog points to a fictional example. The code checks the source, topic and exact quote before attaching a memory. A missing reference returns no memory. This guards against broken links but cannot verify the truth of the source or guarantee model compliance.
+The default catalog is empty. The `--catalog` fixture exercises the populated path without deciding the research condition. Registering extra chats never adds memories automatically. Without API calls, inspection follows the no-key branch. Tests mock the SDK boundary and cannot measure decision accuracy.
 
-### C · Semantic retrieval on CPU
+### C · Local dense retrieval
 
-Japanese Ruri v3-130m represents paraphrases beyond shared character sequences. [encode.py](encode.py) prefixes queries and passages separately, mean-pools unpadded token states and normalizes each 512-dimensional vector. Only the preceding context is embedded for each candidate. Exact cosine scoring costs O(N × 512) per query before sorting and avoids approximate index tuning for a small pool. Even an unrelated query returns neighbors. Scores across A and C use different scales.
+The model encodes preceding contexts in batches of eight with separate query and passage prefixes, masked mean pooling and L2 normalization. The 512-dimensional float32 vectors are stored in a temporary SQLite index. Loading verifies model hashes, index contents and corpus version. A stable sort ranks exact dot products. A live input is encoded at query time. The offline cache only replays encoder outputs for the bundled inputs.
 
-The bundled cache covers seven fictional contexts and six queries. The SHA-256 check detects fixture drift. To rebuild, use a compatible local Ruri v3-130m ONNX export with a last_hidden_state output and matching tokenizer.json and model.onnx files. Keep the model outside the checkout. Different exports can change rankings.
+<a id="assets"></a>
 
-```sh
-python -m pip install -r requirements-encode.txt
-python encode.py /path/to/local/model
-python -m unittest -v
-```
+### Model files
 
-## Local inference
-
-Start a trusted offline Japanese-capable model server supporting OpenAI-style chat completions on 127.0.0.1 port 8080. Use its model identifier in place of local.
-
-```sh
-python -X utf8 generate.py transit --run --model local
-```
-
-This sends three requests to the loopback server. Check the server's logging and routing settings. The adapter uses temperature zero for inspection. Outputs depend on the model. Tests mock the server. The default preview and request inspection perform no network calls.
+Save [model.onnx](https://huggingface.co/onnx-community/ruri-v3-130m-ONNX/resolve/cbd305d39c17cc58375ceb29586996e7d98d48c0/onnx/model.onnx) and [tokenizer.json](https://huggingface.co/cl-nagoya/ruri-v3-130m/resolve/e3114c6ee10dbab8b4b235fbc6dcf9dd4d5ac1a6/tokenizer.json) together under `./model`. [The encoder](src/dense_retrieval.py) checks their SHA-256 digests. To refresh the offline fixture after changing synthetic inputs, run `python encode.py ./model`. Keep model weights outside Git.
 
 ## Evaluation and iteration
 
