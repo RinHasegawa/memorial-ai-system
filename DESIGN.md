@@ -18,9 +18,20 @@ flowchart LR
 
 The research prototype uses a common final instruction and GPT-OSS 120B via Groq. A and C attach examples with up to five preceding turns and one reply per example. B supplies a prepared persona. The portfolio replaces private instructions and data, uses one preceding turn, and exposes the final request in [generate.py](generate.py). IDs, scores and method names stay outside the model input to avoid cueing the model.
 
+<a id="lexical"></a>
+
 ### A · Inspectable lexical baseline
 
-SQLite makes the ranked matches inspectable on a laptop. The research pipeline uses full-text search and fallback matching. The demo indexes overlapping character pairs in an in-memory FTS5 table, scores matching contexts with BM25 and breaks ties by ID. It omits the separate fallback. Short grammatical endings can dominate sparse matches. Inspect the selected context before attributing an error to generation.
+SQLite keeps both indexes in memory. A searches contexts and replies. C embeds contexts alone. Try each case with `python demo.py CASE --json` and read A's route from left to right.
+
+| Case | Last stage | Selection rule |
+| --- | --- | --- |
+| shift | ja | Japanese input triggers FTS5 over word runs and adjacent character pairs, using BM25. |
+| plans | raw | Standard FTS5 matches any of up to 12 quoted word runs and ranks by BM25. |
+| transit | bigram | After zero FTS hits or an SQLite operational error, count distinct overlapping two-character substrings from whitespace-stripped input in the concatenated context and reply. A single character is its own term. Keep positive scores, breaking ties by descending insertion ID. |
+| lunch | recent | Return up to five examples by descending insertion ID with zero relevance scores. |
+
+Each successful stage stops the search. FTS scores are sign-flipped for display. Scores from different stages are not comparable. The preview suppresses unrelated last-resort replies, but the optional model request still includes those examples for style. Route metadata stays outside the prompt.
 
 ### B · Separate style from factual recall
 
@@ -32,7 +43,7 @@ The demo defaults to one invented style rule. With `--recall`, a literal cue and
 
 Japanese Ruri v3-130m represents paraphrases beyond shared character sequences. [encode.py](encode.py) prefixes queries and passages separately, mean-pools unpadded token states and normalizes each 512-dimensional vector. Only the preceding context is embedded for each candidate. Exact cosine scoring costs O(N × 512) per query before sorting and avoids approximate index tuning for a small pool. Even an unrelated query returns neighbors. Scores across A and C use different scales.
 
-The bundled cache covers seven fictional contexts and three queries. The SHA-256 check detects fixture drift. To rebuild, use a compatible local Ruri v3-130m ONNX export with a last_hidden_state output and matching tokenizer.json and model.onnx files. Keep the model outside the checkout. Different exports can change rankings.
+The bundled cache covers seven fictional contexts and six queries. The SHA-256 check detects fixture drift. To rebuild, use a compatible local Ruri v3-130m ONNX export with a last_hidden_state output and matching tokenizer.json and model.onnx files. Keep the model outside the checkout. Different exports can change rankings.
 
 ```sh
 python -m pip install -r requirements-encode.txt

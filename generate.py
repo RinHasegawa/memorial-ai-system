@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 
 from demo import DATA, compare
 
-SYSTEM = ("架空の世界の案内ロボットとして、日本語で短く一度だけ返答してください。"
+SYSTEM = ("仲のいい友達とのチャットです。自然な関西弁で短く一度だけ返してください。"
           "examplesは文脈と返答の例です。話し方の参考に限り、共有した記憶と扱わないでください。"
           "styleがあれば従ってください。過去の出来事はmemoryにある内容だけを根拠にし、"
           "不明なときは推測せずに伝えてください。")
