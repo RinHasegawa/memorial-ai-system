@@ -1,0 +1,13 @@
+# Explicit distribution list
+/*
+!/.gitignore
+!/README.md
+!/README.ja.md
+!/DESIGN.md
+!/demo.py
+!/generate.py
+!/encode.py
+!/requirements-encode.txt
+!/fixtures.json
+!/vectors.json
+!/test_demo.py
